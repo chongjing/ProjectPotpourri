@@ -2,7 +2,7 @@
 
 This workflow describes how we compared protein haplotypes at three loci using public whole-genome resequencing data from **124 wheat powdery mildew isolates**. We treated each isolate as one observation and analysed each gene separately.
 
-[Isolate metadata](#isolate-metadata) · [Build the run list](#reproduce-the-isolate-panel) · [Read QC](#retrieve-and-trim-paired-reads) · [Analysis stages](#from-alignments-to-the-protein-table) · [Calculate frequencies](#recalculate-frequencies-from-a-protein-table) · [File formatting](#file-formatting) · [Software and versions](#software-and-versions) · [References](#references) · [BibTeX](references.bib)
+[Reference genome](#reference-genome) · [Isolate metadata](#isolate-metadata) · [Build the run list](#reproduce-the-isolate-panel) · [Read QC](#retrieve-and-trim-paired-reads) · [Analysis stages](#from-alignments-to-the-protein-table) · [Calculate frequencies](#recalculate-frequencies-from-a-protein-table) · [File formatting](#file-formatting) · [Software and versions](#software-and-versions) · [References](#references) · [BibTeX](references.bib)
 
 ## Data sources
 
@@ -11,6 +11,10 @@ This workflow describes how we compared protein haplotypes at three loci using p
 | NCBI BioProject [1] | [PRJNA625429](https://www.ncbi.nlm.nih.gov/bioproject/PRJNA625429) | 104 isolates |
 | Sequence Read Archive study [2] | [SRP062198](https://www.ncbi.nlm.nih.gov/sra/?term=SRP062198) | 20 isolates |
 | Reference genome [5] | [GCA_900519115.1](https://www.ncbi.nlm.nih.gov/datasets/genome/GCA_900519115.1/) | *Blumeria graminis* f. sp. *tritici* isolate 96224, assembly Bgt v3.16 |
+
+### Reference genome
+
+Use *Blumeria graminis* f. sp. *tritici* isolate 96224, assembly **Bgt v3.16** (GenBank **GCA_900519115.1**). The project selected chromosome records `LR026991.1` and `LR026994.1` for its analysis reference, `GCA_900519115.1_Bgt_genome_v3.16_2Chr.fasta`. Use this two-chromosome FASTA consistently for read mapping, variant calling, base-quality recalibration and consensus generation. The LiftOn command specifies the full v3.16 genomic FASTA as its source reference for annotation transfer. [Download the full genomic FASTA from NCBI](https://ftp.ncbi.nlm.nih.gov/genomes/all/GCA/900/519/115/GCA_900519115.1_Bgt_genome_v3.16/GCA_900519115.1_Bgt_genome_v3.16_genomic.fna.gz)
 
 ### Isolate metadata
 
@@ -99,7 +103,7 @@ qualimap bamqc -bam "$BAM" --java-mem-size=32G \
 
 The source README contains three discrepancies that affect interpretation of the protein table.
 
-- The caller command repeats the reference path, and the recalibration commands name a reference from a different fungal species. The files available here do not establish which reference those jobs actually used.
+- The original caller command duplicates its FASTA path, and the recalibration lines contain a path from another project. The reference specified above follows the source README’s assembly description and chromosome list. The original job logs would be needed to verify the paths used at execution.
 - The consensus command reads the filtered **first-pass** VCF. The preceding stage also creates a filtered post-recalibration VCF. The record does not establish that the second callset contributed to the final proteins.
 - The prose describes local indel realignment. The shell record contains no corresponding commands. It also refers to a curated three-gene annotation that is absent from the repository.
 
