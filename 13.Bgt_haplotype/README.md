@@ -2,7 +2,7 @@
 
 This workflow describes how we compared protein haplotypes at three loci using public whole-genome resequencing data from **124 wheat powdery mildew isolates**. We treated each isolate as one observation and analysed each gene separately.
 
-[Isolate metadata](#isolate-metadata) · [Workflow diagram](pipeline.svg) · [File formatting](#file-formatting) · [Software and versions](#software-and-versions) · [References](#references) · [BibTeX](references.bib)
+[Isolate metadata](#isolate-metadata) · [Build the run list](#reproduce-the-isolate-panel) · [Read QC](#retrieve-and-trim-paired-reads) · [Analysis stages](#from-alignments-to-the-protein-table) · [Calculate frequencies](#recalculate-frequencies-from-a-protein-table) · [File formatting](#file-formatting) · [Software and versions](#software-and-versions) · [References](#references) · [BibTeX](references.bib)
 
 ## Data sources
 
@@ -28,78 +28,206 @@ The project worksheet has two columns labelled `NCBI ACCESSION #`. Column B iden
 
 The analysis used paired-end Illumina reads and the two reference chromosomes carrying the three genes. We assessed alignment quality for each isolate and removed duplicate reads. The filtered variant calls provided the basis for isolate-specific consensus sequences. We used the reference gene annotations to infer the corresponding proteins and compared full-length amino acid sequences for each gene.
 
+## Reproduce the isolate panel
+
+Start in the project directory of a clone. The workbook parser uses Python 3 and openpyxl. The frequency script uses only the Python standard library.
+
+```bash
+git clone https://github.com/chongjing/ProjectPotpourri.git
+cd ProjectPotpourri/13.Bgt_haplotype
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install openpyxl==3.1.5
+mkdir -p work
+python make_panel.py 41467_2022_31975_MOESM3_ESM.xlsx > work/runs.txt
+wc -l work/runs.txt
+```
+
+The expected output is **124 runs**. The script reads the worksheet in its original order, checks that SRR2153104 corresponds to T3-16, excludes that record, and verifies the 104/20 study split and the uniqueness of both run and isolate. The run accession is the sample key throughout the analysis. [Panel extraction code](make_panel.py)
+
+## Retrieve and trim paired reads
+
+The following Bash block processes one panel member by default. Install the SRA Toolkit and the Trimmomatic command-line launcher on your `PATH` for this stage. The SRA archive, split FASTQs, trimmed mates and trimming summary occupy a separate directory for each run. Allow disk space for both FASTQ copies and the SRA Toolkit temporary files.
+
+```bash
+set -euo pipefail
+mkdir -p work/reads
+head -n 1 work/runs.txt > work/first-run.txt
+# Set RUN_LIST=work/runs.txt to process all 124 isolates.
+while IFS= read -r run; do
+    reads="work/reads/$run"
+    mkdir -p "$reads"
+    prefetch --max-size 100000000 --output-directory work/sra "$run"
+    fasterq-dump --split-files -e 16 -O "$reads" "work/sra/$run"
+    test -s "$reads/${run}_1.fastq"
+    test -s "$reads/${run}_2.fastq"
+    trimmomatic PE -threads 16 -summary "$reads/trim.summary" \
+        "$reads/${run}_1.fastq" "$reads/${run}_2.fastq" \
+        "$reads/R1.paired.fastq" "$reads/R1.unpaired.fastq" \
+        "$reads/R2.paired.fastq" "$reads/R2.unpaired.fastq" \
+        LEADING:20 TRAILING:20 SLIDINGWINDOW:4:20 MINLEN:30
+done < "${RUN_LIST:-work/first-run.txt}"
+```
+
+The original project used the two surviving paired files for mapping. The Trimmomatic summary records how many pairs survived together, how many retained only one mate and how many were dropped. Run the example in a fresh work directory because `fasterq-dump` checks for existing output files.
+
+## From alignments to the protein table
+
+| Stage | Recorded operations | Output used for review or the next stage |
+| --- | --- | --- |
+| Reference and alignment | SeqKit extracted two reference chromosomes from assembly GCA_900519115.1. BWA-MEM2 indexed that reference and mapped paired reads with a read group per run. SAMtools removed unmapped records. | Mapped alignments identified by SRA run |
+| Alignment processing | Picard CleanSam and FixMateInformation processed the alignments. ValidateSamFile and CollectAlignmentSummaryMetrics produced QC reports. SortSam ordered records by coordinate and MarkDuplicates removed duplicates. SAMtools indexed each final BAM. | Indexed per-run BAM, validation report, alignment summary and duplicate metrics |
+| Alignment QC | Qualimap bamqc summarised the duplicate-removed alignments for each isolate. | Per-isolate coverage and alignment report |
+| Variant calls | GATK HaplotypeCaller produced an initial per-isolate callset. The shell record contains a filtered first-pass callset, base-quality recalibration and a second calling pass. | Two distinct filtered VCFs are named in the record |
+| Protein inference | BCFtools applied selected calls to the reference, LiftOn transferred the project annotation, and GffRead translated the transferred coding sequences. | Per-isolate FASTA, then one full-length protein per isolate and locus in the final table |
+| Comparison | The analysis exported one FASTA per locus and aligned the sequences with MAFFT for inspection. Haplotype assignment used exact full-length sequence identity. | Per-locus alignments and isolate counts |
+
+To inspect an existing coordinate-sorted, duplicate-removed BAM, supply its path and use an adjacent BAM index. The first two reports below are additional SAMtools checks. The Qualimap command reproduces the recorded QC options.
+
+```bash
+set -euo pipefail
+: "${BAM:?Set BAM to an indexed per-isolate BAM}"
+qc_dir="work/qc/$(basename "$BAM" .bam)"
+mkdir -p "$qc_dir"
+samtools flagstat "$BAM" > "$qc_dir/flagstat.txt"
+samtools idxstats "$BAM" > "$qc_dir/idxstats.tsv"
+qualimap bamqc -bam "$BAM" --java-mem-size=32G \
+    -outdir "$qc_dir/qualimap" -outformat pdf
+```
+
+### Limits of the original command record
+
+The source README contains three discrepancies that affect interpretation of the protein table.
+
+- The caller command repeats the reference path, and the recalibration commands name a reference from a different fungal species. The files available here do not establish which reference those jobs actually used.
+- The consensus command reads the filtered **first-pass** VCF. The preceding stage also creates a filtered post-recalibration VCF. The record does not establish that the second callset contributed to the final proteins.
+- The prose describes local indel realignment. The shell record contains no corresponding commands. It also refers to a curated three-gene annotation that is absent from the repository.
+
+An exact replay from FASTQ to the final protein table would require the executed job records and curated annotation. The frequency analysis below can be checked independently from an existing protein table.
+
 ## Haplotype definition and frequency
 
 We defined a protein haplotype by its complete amino acid sequence, including the signal peptide and mature protein. Two isolates shared a haplotype at a given gene when their sequences were identical. Synonymous nucleotide differences therefore had no effect on the classification.
 
 For each gene, the percentage of isolates carrying a haplotype was **100 × the number of isolates with that haplotype / 124**. Each isolate contributed once per gene. We pooled isolate counts across the two studies without weighting by country or study. These percentages describe the sampled panel.
 
-## File formatting
+### Recalculate frequencies from a protein table
 
-These two Python excerpts reproduce the file-formatting code from the project README. The repository contains no protein sequences or sample-level haplotype assignments.
+Use a tab-delimited file with `SampleName` first and one column per locus. Each row must represent a different sample from the run list. The counting script checks the complete set of identifiers and requires one nonempty, unaligned sequence of standard amino acids in every cell. For the project table these checks cover **124 isolates × 3 loci = 372 sequences**. [Frequency calculation code](count_haplotypes.py)
 
-### FASTA reader
+With a local copy of the project's `protein.aa.tsv`, run the following from the project directory.
 
-The original helper uses the text after the final hyphen as the dictionary key. If two records share that key, the later entry replaces the earlier one.
-
-```python
-def parse_fasta(file_path):
-    """Parse a fasta file and return sequences as a dictionary."""
-    sequences = {}
-    with open(file_path, 'r') as f:
-        identifier = None
-        sequence = []
-        for line in f:
-            line = line.strip()
-            if line.startswith(">"):
-                if identifier:
-                    sequences[identifier] = ''.join(sequence)
-                identifier = line.split('>')[-1].split('-')[-1]
-                sequence = []
-            else:
-                sequence.append(line)
-        if identifier:
-            sequences[identifier] = ''.join(sequence)
-    return sequences
+```bash
+python count_haplotypes.py work/runs.txt protein.aa.tsv > work/frequencies.tsv
 ```
 
-### Tabular file export
+The script counts identical strings within each locus, then reports how many haplotypes have each isolate count. For example, if two haplotypes each occur in three isolates, the row has `isolates_per_haplotype=3` and `number_of_haplotypes=2`. The percentage applies to **each** such haplotype. Within a locus, summing the product of those two count columns recovers the panel size. The frequency calculation uses the full sequence before alignment or replacement of conserved positions with dots.
 
-The original export script expects a tab-separated file with a sample identifier in the first column and one column per gene. It writes one FASTA file per gene and overwrites files with the same names in `output_fasta/`.
+The following four-sample example runs from the clone with Python 3 alone.
 
-```python
-# make fasta
-import os
+```bash
+mkdir -p work/example
+printf '%s\n' A B C D > work/example/panel.txt
+printf 'SampleName\tExample1\tExample2\nA\tMG\tKF\nB\tMG\tKL\nC\tMG\tKF\nD\tMA\tKL\n' \
+    > work/example/proteins.tsv
+python3 count_haplotypes.py work/example/panel.txt work/example/proteins.tsv
+```
 
-# Define the input file name
-input_file = 'protein.aa.tsv'
+Expected output for the example
 
-# Create a directory to store the output files
-output_dir = 'output_fasta'
-os.makedirs(output_dir, exist_ok=True)
+```text
+locus	isolates_per_haplotype	number_of_haplotypes	percent_each
+Example1	3	1	75.00
+Example1	1	1	25.00
+Example2	2	2	50.00
+```
 
-# Read the input file
-with open(input_file, 'r') as f:
-    lines = f.readlines()
+## File formatting
 
-# Extract the header and data
-header = lines[0].strip().split('\t')
-data = [line.strip().split('\t') for line in lines[1:]]
+The project collected the GffRead FASTAs from per-run directories named `RUN/3.RUN.aa.fasta`. Its FASTA reader joined wrapped sequence lines and used the text after the final hyphen in the record identifier as the column name. Its table writer assumed one record per locus. The original excerpt stopped after reading its two command-line arguments and omitted the call that writes the table.
 
-# Process each gene (each column except the first one)
-for gene_index in range(1, len(header)):
-    gene_name = header[gene_index]
-    fasta_file = os.path.join(output_dir, f'{gene_name}.fasta')
+### Collect existing FASTA records into a table
 
-    # Write to the FASTA file
-    with open(fasta_file, 'w') as f:
-        for row in data:
-            sample_name = row[0]
-            sequence = row[gene_index]
-            f.write(f'>{sample_name}_{gene_name}\n')
-            f.write(f'{sequence}\n')
+The example below takes a directory of **already translated** FASTAs and the run list. It keeps the original naming convention, orders rows by the run list and checks for duplicate keys and inconsistent columns before writing. Use an empty output directory or choose a new output filename for each run.
 
-print("FASTA files have been generated in the 'output_fasta' directory.")
+```bash
+: "${PROTEIN_DIR:?Set PROTEIN_DIR to the parent of the per-run FASTA directories}"
+python3 - "$PROTEIN_DIR" work/runs.txt work/proteins.tsv <<'PY'
+import csv
+import sys
+from pathlib import Path
+
+def read_records(path):
+    records = {}
+    key = None
+    with path.open() as handle:
+        for raw in handle:
+            line = raw.strip()
+            if not line:
+                continue
+            if line.startswith(">"):
+                identifier = line[1:].split(maxsplit=1)
+                key = identifier[0].rsplit("-", 1)[-1] if identifier else ""
+                if not key or key in records:
+                    raise ValueError(f"Empty or duplicate FASTA key in {path}")
+                records[key] = []
+            elif key is None:
+                raise ValueError(f"Sequence before first header in {path}")
+            else:
+                records[key].append(line)
+    if not records or not all(records.values()):
+        raise ValueError(f"Missing sequence in {path}")
+    return {name: "".join(parts) for name, parts in records.items()}
+
+root, panel, output = map(Path, sys.argv[1:])
+samples = panel.read_text().splitlines()
+if not samples or len(set(samples)) != len(samples) or not all(samples):
+    raise ValueError("Expected one unique sample per panel line")
+rows = []
+for sample in samples:
+    records = read_records(root / sample / f"3.{sample}.aa.fasta")
+    if not rows:
+        loci = sorted(records)
+    elif set(records) != set(loci):
+        raise ValueError(f"Different set of loci for {sample}")
+    rows.append([sample, *(records[locus] for locus in loci)])
+with output.open("w", newline="") as handle:
+    writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
+    writer.writerow(["SampleName", *loci])
+    writer.writerows(rows)
+PY
+```
+
+The columns are sorted by label. The counter uses the column names, so column order does not change the counts.
+
+### Export and align one FASTA per locus
+
+After running the four-sample example above, the following block converts its validated table to FASTA and aligns each locus. To use a different validated table, change the input and output paths. Use a fresh output directory for each table. The project used MAFFT's Clustal output for visual comparison.
+
+```bash
+set -euo pipefail
+python3 - work/example/proteins.tsv work/example/fasta <<'PY'
+import csv
+import re
+import sys
+from pathlib import Path
+
+table, output_dir = map(Path, sys.argv[1:])
+output_dir.mkdir(parents=True, exist_ok=True)
+with table.open(newline="") as handle:
+    reader = csv.DictReader(handle, delimiter="\t")
+    loci = reader.fieldnames[1:]
+    rows = list(reader)
+for locus in loci:
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", locus):
+        raise ValueError(f"Invalid locus filename: {locus}")
+    with (output_dir / f"{locus}.fasta").open("w") as fasta:
+        for row in rows:
+            fasta.write(f">{row['SampleName']}_{locus}\n{row[locus]}\n")
+PY
+for fasta in work/example/fasta/*.fasta; do
+    mafft --amino --clustalout "$fasta" > "${fasta%.fasta}.align"
+done
 ```
 
 ## Software and versions
@@ -124,7 +252,7 @@ print("FASTA files have been generated in the 'output_fasta' directory.")
 
 - The original script loaded the SAMtools 1.11 module but explicitly invoked executables in a 1.4.1 directory. The BCFtools label comes from the recorded module name.
 - Where the original records omit a release number, the table marks it as unrecorded.
-- The documentation covers the public data analysis only. A complete reconstruction of the original computing environment is unavailable.
+- The repository includes the adapted workbook. Raw reads are available from the linked studies. The final protein table, intermediate BAMs and VCFs, and transferred annotations are external inputs for the corresponding downstream examples.
 
 ## References
 
