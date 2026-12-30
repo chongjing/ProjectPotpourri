@@ -2,7 +2,7 @@
 
 This workflow describes how we compared protein haplotypes at three loci using public whole-genome resequencing data from **124 wheat powdery mildew isolates**. We treated each isolate as one observation and analysed each gene separately.
 
-[Workflow diagram](pipeline.svg) · [Software and versions](#software-and-versions) · [References](#references) · [BibTeX](references.bib)
+[Isolate metadata](#isolate-metadata) · [Workflow diagram](pipeline.svg) · [File formatting](#file-formatting) · [Software and versions](#software-and-versions) · [References](#references) · [BibTeX](references.bib)
 
 ## Data sources
 
@@ -12,7 +12,13 @@ This workflow describes how we compared protein haplotypes at three loci using p
 | Sequence Read Archive study [2] | [SRP062198](https://www.ncbi.nlm.nih.gov/sra/?term=SRP062198) | 20 isolates |
 | Reference genome [5] | [GCA_900519115.1](https://www.ncbi.nlm.nih.gov/datasets/genome/GCA_900519115.1/) | *Blumeria graminis* f. sp. *tritici* isolate 96224, assembly Bgt v3.16 |
 
-We matched run accessions to isolate names and countries of origin using [Supplementary Data 1 of Sotiropoulos et al. (2022)](https://doi.org/10.1038/s41467-022-31975-0). The worksheet has two columns labelled `NCBI ACCESSION #`. Column B identifies the run and column H identifies the project or study. The public panel comprised all entries in the worksheet except T3-16 (SRR2153104). Each included run corresponded to a distinct isolate name.
+### Isolate metadata
+
+[Download the project workbook (Excel)](./41467_2022_31975_MOESM3_ESM.xlsx?raw=true) · [Original publication and supplementary data](https://doi.org/10.1038/s41467-022-31975-0)
+
+The linked workbook is an **adapted copy** of Supplementary Data 1 from Sotiropoulos et al. (2022) [1], published under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The publisher's worksheet lists 224 isolates. The project workbook retains 124 of those isolate names, adds sequencing run accessions and includes one additional record, T3-16 (SRR2153104). The analysis covered the 124 matched isolates and excluded T3-16.
+
+The project worksheet has two columns labelled `NCBI ACCESSION #`. Column B identifies the run and column H identifies the project or study. Each analysed run corresponds to one distinct isolate name. The GitHub copy omits private file locations, editing identifiers and device-specific printer settings. Worksheet values and cell formatting are unchanged from the project copy.
 
 ## Workflow
 
@@ -27,6 +33,74 @@ The analysis used paired-end Illumina reads and the two reference chromosomes ca
 We defined a protein haplotype by its complete amino acid sequence, including the signal peptide and mature protein. Two isolates shared a haplotype at a given gene when their sequences were identical. Synonymous nucleotide differences therefore had no effect on the classification.
 
 For each gene, the percentage of isolates carrying a haplotype was **100 × the number of isolates with that haplotype / 124**. Each isolate contributed once per gene. We pooled isolate counts across the two studies without weighting by country or study. These percentages describe the sampled panel.
+
+## File formatting
+
+These two Python excerpts reproduce the file-formatting code from the project README. The repository contains no protein sequences or sample-level haplotype assignments.
+
+### FASTA reader
+
+The original helper uses the text after the final hyphen as the dictionary key. If two records share that key, the later entry replaces the earlier one.
+
+```python
+def parse_fasta(file_path):
+    """Parse a fasta file and return sequences as a dictionary."""
+    sequences = {}
+    with open(file_path, 'r') as f:
+        identifier = None
+        sequence = []
+        for line in f:
+            line = line.strip()
+            if line.startswith(">"):
+                if identifier:
+                    sequences[identifier] = ''.join(sequence)
+                identifier = line.split('>')[-1].split('-')[-1]
+                sequence = []
+            else:
+                sequence.append(line)
+        if identifier:
+            sequences[identifier] = ''.join(sequence)
+    return sequences
+```
+
+### Tabular file export
+
+The original export script expects a tab-separated file with a sample identifier in the first column and one column per gene. It writes one FASTA file per gene and overwrites files with the same names in `output_fasta/`.
+
+```python
+# make fasta
+import os
+
+# Define the input file name
+input_file = 'protein.aa.tsv'
+
+# Create a directory to store the output files
+output_dir = 'output_fasta'
+os.makedirs(output_dir, exist_ok=True)
+
+# Read the input file
+with open(input_file, 'r') as f:
+    lines = f.readlines()
+
+# Extract the header and data
+header = lines[0].strip().split('\t')
+data = [line.strip().split('\t') for line in lines[1:]]
+
+# Process each gene (each column except the first one)
+for gene_index in range(1, len(header)):
+    gene_name = header[gene_index]
+    fasta_file = os.path.join(output_dir, f'{gene_name}.fasta')
+
+    # Write to the FASTA file
+    with open(fasta_file, 'w') as f:
+        for row in data:
+            sample_name = row[0]
+            sequence = row[gene_index]
+            f.write(f'>{sample_name}_{gene_name}\n')
+            f.write(f'{sequence}\n')
+
+print("FASTA files have been generated in the 'output_fasta' directory.")
+```
 
 ## Software and versions
 
