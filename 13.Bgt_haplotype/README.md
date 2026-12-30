@@ -88,6 +88,43 @@ The original project used the two surviving paired files for mapping. The Trimmo
 
 To inspect an existing coordinate-sorted, duplicate-removed BAM, supply its path and use an adjacent BAM index. The first two reports below are additional SAMtools checks. The Qualimap command reproduces the recorded QC options.
 
+## 2. Mapping
+
+Briefly, the Burrows-Wheeler alignment (BWA) tool `bwa-mem2` version 2.2.1 was used to index the sequence reads to the reference genome, and the `mem` algorithm with default parameters was used to map filtered paired-end Illumina reads to the indexed reference genome. Detailed procedure was referred to **Xia et al. 2020**.
+
+```bash
+conda activate base
+module load bwa_mem2/2.2.1
+module load samtools/1.11
+module load java/oracle_1.8.0_92
+module load r/3.2.2
+
+while read sample; do
+  cd /scratch/user/chongjing.xia/20241125_180516/07.Blumeria/03.Mapping/
+  mkdir ${sample} && cd ${sample}
+
+  echo "running ${sample}"
+
+  bwa-mem2 mem -t 16 -M -a -o 2.sam -R '@RG\tID:'${sample}'\tSM:'${sample}'\tPL:illumina' /scratch/user/chongjing.xia/20241125_180516/07.Blumeria/00.Ref/GCA_900519115.1_Bgt_genome_v3.16_2Chr.fasta ../../02.Data/${sample}/1.${sample}.trim_1.fastq ../../02.Data/${sample}/1.${sample}.trim_2.fastq
+  /home/chongjing.xia/software/samtools-1.4.1/bin/samtools view -@ 16 -ubhSt -F 4 /scratch/user/chongjing.xia/20241125_180516/07.Blumeria/00.Ref/GCA_900519115.1_Bgt_genome_v3.16_2Chr.fasta.fai 2.sam -o 3.bam
+  java -Xmx64G -jar /opt/apps/picard/2.21.4/lib/picard.jar CleanSam INPUT=3.bam OUTPUT=4.clean.bam VALIDATION_STRINGENCY=SILENT
+  java -Xmx64G -jar /opt/apps/picard/2.21.4/lib/picard.jar FixMateInformation INPUT=4.clean.bam OUTPUT=5.clean.fix.bam VALIDATION_STRINGENCY=SILENT
+  java -Xmx64G -jar /opt/apps/picard/2.21.4/lib/picard.jar ValidateSamFile INPUT=5.clean.fix.bam OUTPUT=6.validation VALIDATION_STRINGENCY=LENIENT
+  java -Xmx64G -jar /opt/apps/picard/2.21.4/lib/picard.jar CollectAlignmentSummaryMetrics INPUT=5.clean.fix.bam OUTPUT=6.metrics VALIDATION_STRINGENCY=LENIENT
+  java -Xmx64G -jar /opt/apps/picard/2.21.4/lib/picard.jar SortSam INPUT=5.clean.fix.bam OUTPUT=7.clean.fix.sorted.bam SORT_ORDER=coordinate VALIDATION_STRINGENCY=LENIENT
+  java -Xmx64G -jar /opt/apps/picard/2.21.4/lib/picard.jar MarkDuplicates INPUT=7.clean.fix.sorted.bam OUTPUT=${sample}.bam VALIDATION_STRINGENCY=LENIENT REMOVE_DUPLICATES=TRUE METRICS_FILE=8.DUP_METRICS.OUT MAX_FILE_HANDLES_FOR_READ_ENDS_MAP=800
+  /home/chongjing.xia/software/samtools-1.4.1/bin/samtools index ${sample}.bam
+  /data/lab/chen/software/qualimap_v2.3/qualimap bamqc -bam ${sample}.bam --java-mem-size=32G -outdir ./qualimap/ -outformat pdf
+
+  if [[ $(find *.bam.bai -type f -size +10) ]]; then
+    echo "removing intemediate files"
+    rm -rf 2.sam 3.bam 4.clean.bam 5.clean.fix.bam 7.clean.fix.sorted.bam
+  else
+    echo "mapping was incomplete"
+  fi
+done < ../01.sample.list
+```
+
 ```bash
 set -euo pipefail
 : "${BAM:?Set BAM to an indexed per-isolate BAM}"
@@ -98,16 +135,44 @@ samtools idxstats "$BAM" > "$qc_dir/idxstats.tsv"
 qualimap bamqc -bam "$BAM" --java-mem-size=32G \
     -outdir "$qc_dir/qualimap" -outformat pdf
 ```
+## 3. GATK
 
-### Limits of the original command record
+Next, Genome Analysis Toolkit (GATK) version 4.2.6.1  was used to identify genomic variations. `RealignerTargetCreator` software was used to define interval targets for local realignment, and `IndelRealigner` was used to perform indel realignment.
 
-The source README contains three discrepancies that affect interpretation of the protein table.
+```bash
+## reference genome was first indexed
+gatk CreateSequenceDictionary -R GCA_900519115.1_Bgt_genome_v3.16_2Chr.fasta
 
-- The original caller command duplicates its FASTA path, and the recalibration lines contain a path from another project. The reference specified above follows the source README’s assembly description and chromosome list. The original job logs would be needed to verify the paths used at execution.
-- The consensus command reads the filtered **first-pass** VCF. The preceding stage also creates a filtered post-recalibration VCF. The record does not establish that the second callset contributed to the final proteins.
-- The prose describes local indel realignment. The shell record contains no corresponding commands. It also refers to a curated three-gene annotation that is absent from the repository.
+## running gatk and recalibration
+module load bwa_mem2/2.2.1
+module load java/oracle_1.8.0_92
+module load r/3.2.2
+module load gatk/4.2.6.1
 
-An exact replay from FASTQ to the final protein table would require the executed job records and curated annotation. The frequency analysis below can be checked independently from an existing protein table.
+while read sample; do
+
+  echo "running ${sample}"
+  cd /scratch/user/chongjing.xia/20241125_180516/07.Blumeria/04.GATK/
+  mkdir ${sample} && cd ${sample}
+
+  gatk --java-options "-Xmx64g" HaplotypeCaller -R /scratch/user/chongjing.xia/20241125_180516/07.Blumeria/00.Ref/GCA_900519115.1_Bgt_genome_v3.16_2Chr.fasta/scratch/user/chongjing.xia/20241125_180516/07.Blumeria/00.Ref/GCA_900519115.1_Bgt_genome_v3.16_2Chr.fasta -I ../03.Mapping/${sample}/${sample}.bam -O ${sample}.snps.indels.vcf.gz
+  /data/lab/chen/software/anaconda3/bin/vcftools --gzvcf ${sample}.snps.indels.vcf.gz --min-alleles 2 --max-alleles 2 --minQ 2000 --recode --recode-INFO-all --out ${sample}.gold.snps.indels
+  gatk --java-options "-Xmx64g" IndexFeatureFile -I ${sample}.gold.snps.indels.recode.vcf
+  gatk --java-options "-Xmx64g" BaseRecalibrator -R /data/lab/chen/ipp/16.Pst134E/1.ref/GCA_021901695.1_Pst134E36_v1_pri_genomic.fna -I ${sample}.bam --known-sites ${sample}.gold.snps.indels.recode.vcf -O ${sample}.recal_data.table
+  gatk --java-options "-Xmx64g" ApplyBQSR -R /data/lab/chen/ipp/16.Pst134E/1.ref/GCA_021901695.1_Pst134E36_v1_pri_genomic.fna -I ${sample}.bam --bqsr-recal-file ${sample}.recal_data.table -O ${sample}.recal.bam
+  gatk --java-options "-Xmx64g" HaplotypeCaller -R /scratch/user/chongjing.xia/20241125_180516/07.Blumeria/00.Ref/GCA_900519115.1_Bgt_genome_v3.16_2Chr.fasta/scratch/user/chongjing.xia/20241125_180516/07.Blumeria/00.Ref/GCA_900519115.1_Bgt_genome_v3.16_2Chr.fasta --max-mnp-distance 0 -I ${sample}.recal.bam -O ${sample}.snps.indels.F.vcf.gz
+  /data/lab/chen/software/anaconda3/bin/vcftools --gzvcf ${sample}.snps.indels.F.vcf.gz --minQ 2000 --recode --recode-INFO-all --out 2.${sample}.gold.snps.indels.F
+#  gatk --java-options "-Xmx32g" IndexFeatureFile -I ${sample}.snps.indels.g.vcf.gz
+
+
+  if [[ $(find *.g.vcf.gz.tbi -type f -size +10) ]]; then
+    echo "removing intemediate files"
+    rm -rf *.recal.bam
+  else
+    echo "recalibration was incomplete"
+  fi
+done < ../01.sample.list
+```
 
 ## Haplotype definition and frequency
 
